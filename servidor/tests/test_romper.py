@@ -486,7 +486,8 @@ def test_migrar_lite_con_archivos_rotos(tmp_path):
 @settings(max_examples=120, deadline=None, suppress_health_check=list(HealthCheck))
 @given(campos=st.dictionaries(st.sampled_from(["texto", "texto_y", "texto_x", "texto_tam", "corte", "audio", "chat",
                                                "pegar", "noti", "textos", "recorte_remate", "audio_desde", "fuente",
-                                               "estilo", "color", "ubicacion_auto"]), JSON, max_size=8))
+                                               "estilo", "color", "ubicacion_auto", "fondo_x", "fondo_y",
+                                               "fondo_zoom"]), JSON, max_size=8))
 def test_limpiar_campos_nunca_explota_mal(campos):
     from hookline.servicios import fabrica
     try:
@@ -497,6 +498,11 @@ def test_limpiar_campos_nunca_explota_mal(campos):
     for k in ("texto_y", "texto_x", "texto_tam"):
         if k in out:
             assert 0 <= out[k] <= 1
+    for k in ("fondo_x", "fondo_y"):
+        if k in out:
+            assert -1 <= out[k] <= 2
+    if "fondo_zoom" in out:
+        assert fabrica.FONDO_ZOOM[0] <= out["fondo_zoom"] <= fabrica.FONDO_ZOOM[1]
     if "corte" in out:
         assert 0.3 <= out["corte"] <= 10.0
 

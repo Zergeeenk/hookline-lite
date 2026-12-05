@@ -326,6 +326,24 @@ textarea.in { resize: vertical; min-height: 110px; line-height: 1.5; }
 .cp-capa .cp-tirador { opacity: 1; }
 .cp-capa-x { position: absolute; top: -11px; right: -11px; width: 22px; height: 22px; border-radius: 50%; border: 0; background: #e23b5a; color: #fff; font-weight: 700; cursor: pointer; line-height: 22px; padding: 0; box-shadow: 0 1px 4px rgba(0, 0, 0, .4); }
 .cp-capa-n { position: absolute; left: 0; top: -20px; font-size: 10.5px; color: #fff; background: rgba(0, 0, 0, .55); padding: 1px 6px; border-radius: 6px; white-space: nowrap; pointer-events: none; }
+/* la foto de la modelo: se mueve, se agranda y se achica con «Mover foto»; lo que no cubre es la misma foto borrosa */
+.cp-fondo { position: absolute; inset: 0; overflow: hidden; }
+.cp-relleno { position: absolute; left: -6%; top: -6%; width: 112%; height: 112%; object-fit: cover; }
+.cp-foto { position: absolute; inset: 0; }
+.cp-foto > img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cp-foto .rp { background: none; }
+.cp-foto .rp video { object-fit: cover; }
+.cp-marco { position: absolute; z-index: 4; display: none; outline: 2px dashed rgba(255, 255, 255, .85); outline-offset: -2px; pointer-events: none; }
+.cp-prev.modo-foto { cursor: move; touch-action: none; }
+.cp-prev.modo-foto.arr { cursor: grabbing; }
+.cp-prev.modo-foto .cp-marco { display: block; }
+.cp-prev.modo-foto .cp-txt, .cp-prev.modo-foto .cp-capa { pointer-events: none; opacity: .45; }
+.cp-prev.modo-foto .cp-foto * { pointer-events: none; }
+.cp-esq { position: absolute; width: 18px; height: 18px; border-radius: 50%; background: #fff; border: 2.5px solid var(--ac); box-shadow: 0 1px 4px rgba(0, 0, 0, .4); pointer-events: auto; touch-action: none; }
+.cp-esq.a { left: 2px; top: 2px; cursor: nwse-resize; }
+.cp-esq.b { right: 2px; top: 2px; cursor: nesw-resize; }
+.cp-esq.c { left: 2px; bottom: 2px; cursor: nesw-resize; }
+.cp-esq.d { right: 2px; bottom: 2px; cursor: nwse-resize; }
 .cp-colores { display: flex; flex-wrap: wrap; gap: 6px; }
 .cp-colores button { width: 28px; height: 28px; border-radius: 50%; border: 2px solid var(--bd); cursor: pointer; padding: 0; }
 .cp-colores button.on { outline: 2.5px solid var(--ac); outline-offset: 2px; }
@@ -873,7 +891,7 @@ let CM = { items: {} }, cmTs = 0, cmClave = "", filtroC = "nuevo";
 let TD = { items: [] }, tdTs = 0, tdClave = "";
 let AJ = null, PY = null, FU = null, FC = null, fcQ = "", fcPag = 0, fcT = 0, fuTexto = "Cuando me dice «ya llego»", fuTam = 44;
 let inFiltro = "libres", inCat = "", inCargando = false;
-let CP = null, cpTs = 0, cpSel = "", cpDraft = {}, cpZonas = true, cpCaras = {}, cpAutoFirma = {}, cpAutoT = 0, cpAjustar = false;
+let CP = null, cpTs = 0, cpSel = "", cpDraft = {}, cpZonas = true, cpCaras = {}, cpAutoFirma = {}, cpAutoT = 0, cpAjustar = false, cpModoFoto = false;
 let MT = null, mtTs = 0, mtClave = "", mtSec = "modelo", mtFiltro = "", mtMas = false;
 let abierta = null, prevIdx = 0;
 let espacio = (() => { try { const v = localStorage.getItem("hl_espacio"); return v === "modelos" || v === "noticias" ? v : ""; } catch (e) { return ""; } })();
@@ -1372,7 +1390,7 @@ const CP_PRESETS = {
   rosa: { fuente: "fuerte", estilo: "sombra", color: "rosa", n: "Rosa" },
   amarilla: { fuente: "moderna", estilo: "caja", color: "amarillo", n: "Amarilla" },
 };
-const CP_CAMPOS = ["ubicacion_auto", "texto", "texto_x", "texto_y", "texto_tam", "fuente", "estilo", "color", "corte", "audio", "audio_desde", "pegar", "chat", "noti", "stickers"];
+const CP_CAMPOS = ["ubicacion_auto", "texto", "texto_x", "texto_y", "texto_tam", "fuente", "estilo", "color", "corte", "audio", "audio_desde", "pegar", "chat", "noti", "stickers", "fondo_x", "fondo_y", "fondo_zoom"];
 function cargarCopias(forzar) {
   const ocupada = CP && (CP.items.some(c => CP_OCUPADA.includes(c.estado) || cpJuez(c) === "mirando") || ["buscando", "filtrando"].includes((CP.busqueda || {}).estado)
     || ["iniciando", "pide_codigo"].includes((CP.sesion_ig || {}).estado));
@@ -1442,9 +1460,31 @@ function cpRenglones(texto, fuente, px, max) {
   while (out.length && !out[out.length - 1]) out.pop();
   return out.slice(0, 8);
 }
+// la foto de la modelo («Mover foto»): x, y = dónde queda su centro (proporción del cuadro); z = tamaño (1 = llena el cuadro).
+// Igual que en el video: lo que la foto no cubre es la misma foto llenando el cuadro, borrosa.
+const cpFoto = dr => ({ x: +(dr.fondo_x ?? 0.5), y: +(dr.fondo_y ?? 0.5), z: +(dr.fondo_zoom ?? 1) });
+const cpFotoMovida = f => Math.abs(f.x - 0.5) > 5e-4 || Math.abs(f.y - 0.5) > 5e-4 || Math.abs(f.z - 1) > 5e-4;
+const cpMoverCaja = (b, f) => [f.x + (b[0] - 0.5) * f.z, f.y + (b[1] - 0.5) * f.z, f.x + (b[2] - 0.5) * f.z, f.y + (b[3] - 0.5) * f.z];
+function cpZoomFoto(z) {
+  const [lo, hi] = (CP && CP.opciones && CP.opciones.fondo_zoom) || [0.3, 4];
+  if (Math.abs(z - 1) < 0.04) z = 1;              // se pega a «llena el cuadro»
+  return +Math.max(lo, Math.min(hi, z)).toFixed(4);
+}
+function cpPintarFoto(dr, W, H) {
+  const caja = $("#cpFoto"); if (!caja) return;
+  const f = cpFoto(dr), m = $("#cpMarco"), rell = $("#cpRelleno"), el = caja.querySelector("img, video");
+  const nw = el && (el.naturalWidth || el.videoWidth), nh = el && (el.naturalHeight || el.videoHeight);
+  if (el && !(nw && nh) && !el.dataset.espera) { el.dataset.espera = "1"; el.addEventListener(el.tagName === "IMG" ? "load" : "loadedmetadata", () => { if (pagina === "copiar") cpPintarPrev(); }, { once: true }); }
+  if (rell) { rell.hidden = !cpFotoMovida(f); rell.style.filter = `blur(${(((CP.opciones || {}).fondo_desenfoque) || 0.03) * W}px)`; }
+  if (!(nw && nh)) { caja.style.cssText = ""; if (m) m.style.cssText = "left:0;top:0;width:100%;height:100%"; return; }
+  const r = Math.max(W / nw, H / nh) * f.z, fw = nw * r, fh = nh * r, x = f.x * W - fw / 2, y = f.y * H - fh / 2;
+  caja.style.cssText = `inset:auto;left:${x}px;top:${y}px;width:${fw}px;height:${fh}px`;
+  if (m) { const x0 = Math.max(0, x), y0 = Math.max(0, y); m.style.cssText = `left:${x0}px;top:${y0}px;width:${Math.max(0, Math.min(W, x + fw) - x0)}px;height:${Math.max(0, Math.min(H, y + fh) - y0)}px`; }
+}
 function cpPintarPrev() {
   const c = cpCopia(), prev = $("#cpPrev"), txt = $("#cpTxt"); if (!c || !prev || !txt) return;
   const dr = cpDr(c), W = prev.clientWidth, H = prev.clientHeight, o = CP.opciones, altoV = c.alto || 1280;
+  cpPintarFoto(dr, W, H);
   // el video usa la letra en píxeles enteros (int en el servidor): la vista previa redondea igual, si no un renglón al límite se corta distinto
   const px = Math.max(6, Math.floor(dr.texto_tam * altoV * (o.escala_texto || 1)) * H / altoV);
   const pad = px * o.caja_pad, caja = dr.estilo === "caja", oscuro = dr.color === "negro";
@@ -1460,7 +1500,7 @@ function cpPintarPrev() {
   cpPintarCapas(c, dr, W, H);
   const arriba = txt.offsetTop / H, abajo = (txt.offsetTop + txt.offsetHeight) / H, av = $("#cpAvisoZona");
   const cc = cpCaras[c.id], capa = $("#cpCaras");
-  if (capa) capa.innerHTML = cc ? cc.caras.map(b => `<div class="cp-cara" style="left:${b[0] * 100}%;top:${b[1] * 100}%;width:${(b[2] - b[0]) * 100}%;height:${(b[3] - b[1]) * 100}%"><span>cara</span></div>`).join("") : "";
+  if (capa) capa.innerHTML = cc ? (cc.base || cc.caras).map(b => cc.base ? cpMoverCaja(b, cpFoto(dr)) : b).map(b => `<div class="cp-cara" style="left:${b[0] * 100}%;top:${b[1] * 100}%;width:${(b[2] - b[0]) * 100}%;height:${(b[3] - b[1]) * 100}%"><span>cara</span></div>`).join("") : "";
   if (av && cc && cc.tapa && dr.ubicacion_auto !== false) { av.innerHTML = `<span class="chip warn">${icn("alert", "sm")}No hay lugar sin tapar la cara: acortá el texto</span>`; return; }
   if (av) av.innerHTML = lineas.length && (arriba < 0.11 || abajo > 0.81) ? `<span class="chip warn">${icn("alert", "sm")}${arriba < 0.11 ? "Arriba lo tapa tu usuario" : "Abajo lo tapan el texto y los botones de Instagram"}: subilo o bajalo un poco</span>` : "";
 }
@@ -1576,11 +1616,11 @@ function cpAuto(ya) {
   if (!ya) { cpAutoT = setTimeout(() => cpAuto(true), 450); return; }
   const c = cpCopia(); if (!c || !c.modelo) return; const dr = cpDr(c);
   if (dr.ubicacion_auto === false) return;
-  const firma = [c.modelo, c.modelo_url, dr.texto, dr.fuente, dr.estilo, dr.texto_tam].join("|");
+  const f = cpFoto(dr), firma = [c.modelo, c.modelo_url, dr.texto, dr.fuente, dr.estilo, dr.texto_tam, f.x, f.y, f.z].join("|");
   if (cpAutoFirma[c.id] === firma) return; cpAutoFirma[c.id] = firma;
-  api("/api/copiar", { op: "ubicar", id: c.id, texto: dr.texto, fuente: dr.fuente, estilo: dr.estilo, texto_tam: dr.texto_tam }).then(u => {
-    cpCaras[c.id] = { caras: u.caras || [], tapa: !!u.tapa_cara };
-    if (u.texto_y != null && cpDr(c).ubicacion_auto !== false) { cpSet({ texto_y: u.texto_y, texto_x: u.texto_x, texto_tam: u.texto_tam }); cpAutoFirma[c.id] = [c.modelo, c.modelo_url, dr.texto, dr.fuente, dr.estilo, u.texto_tam].join("|"); }
+  api("/api/copiar", { op: "ubicar", id: c.id, texto: dr.texto, fuente: dr.fuente, estilo: dr.estilo, texto_tam: dr.texto_tam, fondo_x: f.x, fondo_y: f.y, fondo_zoom: f.z }).then(u => {
+    cpCaras[c.id] = { caras: u.caras || [], base: u.caras_base || null, tapa: !!u.tapa_cara };
+    if (u.texto_y != null && cpDr(c).ubicacion_auto !== false) { cpSet({ texto_y: u.texto_y, texto_x: u.texto_x, texto_tam: u.texto_tam }); cpAutoFirma[c.id] = [c.modelo, c.modelo_url, dr.texto, dr.fuente, dr.estilo, u.texto_tam, f.x, f.y, f.z].join("|"); }
     cpPintarPrev();
   }).catch(() => {});
 }
@@ -1610,6 +1650,33 @@ document.addEventListener("pointermove", e => {
 });
 document.addEventListener("dblclick", e => { if (!e.target.closest("#cpTxt")) return; const t = $("#cpTexto"); if (t) { t.focus(); t.select(); t.scrollIntoView({ block: "center", behavior: "smooth" }); } });
 document.addEventListener("pointerup", () => { if (!cpArr) return; cpArr = null; const p = $("#cpPrev"); if (p) p.classList.remove("guia-v", "guia-h"); const t = $("#cpTxt"); if (t) t.classList.remove("arr"); });
+// mover y agrandar la foto de la modelo («Mover foto»): arrastrar la foto, tirar de una esquina (más lejos del centro de
+// la foto = más grande) o la rueda del mouse. El texto, las capturas y los stickers quedan quietos mientras tanto.
+let cpFotoArr = null;
+document.addEventListener("pointerdown", e => {
+  const prev = cpModoFoto && e.target.closest("#cpPrev"); if (!prev || e.button > 0) return;
+  const c = cpCopia(); if (!c || !c.modelo_url) return;
+  const f = cpFoto(cpDr(c)), B = prev.getBoundingClientRect(), cx = B.left + f.x * B.width, cy = B.top + f.y * B.height;
+  cpFotoArr = { x: e.clientX, y: e.clientY, f, cx, cy, esq: !!e.target.closest(".cp-esq"), d0: Math.max(10, Math.hypot(e.clientX - cx, e.clientY - cy)), W: B.width, H: B.height };
+  prev.setPointerCapture(e.pointerId); prev.classList.add("arr"); e.preventDefault();
+});
+document.addEventListener("pointermove", e => {
+  const g = cpFotoArr; if (!g) return;
+  if (g.esq) cpSet({ fondo_zoom: cpZoomFoto(g.f.z * Math.hypot(e.clientX - g.cx, e.clientY - g.cy) / g.d0) });
+  else {
+    let x = g.f.x + (e.clientX - g.x) / g.W, y = g.f.y + (e.clientY - g.y) / g.H;
+    if (Math.abs(x - 0.5) < 0.015) x = 0.5;       // se pega al centro
+    if (Math.abs(y - 0.5) < 0.015) y = 0.5;
+    cpSet({ fondo_x: +Math.max(-1, Math.min(2, x)).toFixed(4), fondo_y: +Math.max(-1, Math.min(2, y)).toFixed(4) });
+  }
+  cpPintarPrev();
+});
+document.addEventListener("pointerup", () => { if (!cpFotoArr) return; cpFotoArr = null; const p = $("#cpPrev"); if (p) p.classList.remove("arr"); cpAuto(); });
+document.addEventListener("wheel", e => {
+  if (!cpModoFoto || !e.target.closest || !e.target.closest("#cpPrev")) return;
+  const c = cpCopia(); if (!c || !c.modelo_url) return;
+  e.preventDefault(); cpSet({ fondo_zoom: cpZoomFoto(cpFoto(cpDr(c)).z * (e.deltaY < 0 ? 1.06 : 1 / 1.06)) }); cpPintarPrev(); cpAuto();
+}, { passive: false });
 
 const CP_EST = { bajando: ["Bajando", "info anim", "loader"], leyendo: ["Claude lo mira", "info anim", "loader"], armando: ["Armando", "info anim", "loader"], error: ["Error", "err", "alert"] };
 const cpJuez = c => (c.juez || {}).estado || "";
@@ -1667,18 +1734,23 @@ function pCopiar() {
   // 3) ajustes a mano (escondidos)
   const seg = (campo, ops) => `<div class="seg">${ops.map(([k, n, i]) => `<button type="button" class="${dr[campo] === k ? "on" : ""}" data-cpset="${campo}" data-cpval="${k}">${i ? icn(i, "sm") : ""}${n}</button>`).join("")}</div>`;
   const esFotoMod = /\.(jpe?g|png|webp|heic|bmp|gif)$/i.test(c.modelo || "");
-  const fondoPrev = c.modelo_url ? (esFotoMod ? `<img src="${mini(c.modelo_url)}" alt="">` : reproductor(media(c.modelo_url), { auto: true })) : `<div class="vacio" style="color:#bbb"><div class="ic">${icn("image")}</div><p>Elegí una foto de la modelo</p></div>`;
-  const editor = `<div class="card cp-paso cp-editor"><h3>Texto sobre tu modelo<span class="cp-ayuda">${dr.ubicacion_auto !== false ? `${icn("sparkles", "sm")}Se ubica solo, sin tapar la cara · si lo movés, queda donde lo pongas` : `${icn("grip", "sm")}Arrastrá el texto · tirá de la esquina para agrandarlo`} · las capturas, el chat y los stickers también se mueven y se achican</span></h3>
-    <div class="cp-media cp-prev ${cpZonas ? "zonas" : ""}" id="cpPrev" style="${prop}">${fondoPrev}
+  const fotoModo = cpModoFoto && !!c.modelo_url;   // «Mover foto»: se mueve y se agranda la foto, no el texto
+  const fondoPrev = c.modelo_url ? `<div class="cp-fondo"><img class="cp-relleno" id="cpRelleno" src="${mini(c.modelo_url)}" alt="" draggable="false" hidden><div class="cp-foto" id="cpFoto">${esFotoMod ? `<img src="${mini(c.modelo_url)}" alt="" draggable="false">` : reproductor(media(c.modelo_url), { auto: true })}</div></div>` : `<div class="vacio" style="color:#bbb"><div class="ic">${icn("image")}</div><p>Elegí una foto de la modelo</p></div>`;
+  const editor = `<div class="card cp-paso cp-editor"><h3>Texto sobre tu modelo<span class="cp-ayuda">${fotoModo ? `${icn("image", "sm")}Arrastrá la foto · tirá de una esquina para agrandarla o achicarla (o usá la rueda del mouse)` : `${dr.ubicacion_auto !== false ? `${icn("sparkles", "sm")}Se ubica solo, sin tapar la cara · si lo movés, queda donde lo pongas` : `${icn("grip", "sm")}Arrastrá el texto · tirá de la esquina para agrandarlo`} · las capturas, el chat y los stickers también se mueven y se achican`}</span></h3>
+    <div class="cp-media cp-prev ${cpZonas ? "zonas" : ""} ${fotoModo ? "modo-foto" : ""}" id="cpPrev" style="${prop}">${fondoPrev}
       <div class="cp-zona arriba"><span>Acá va tu usuario</span></div><div class="cp-zona abajo"><span>Texto y botones de Instagram</span></div><div class="cp-zona der"></div>
       <div class="cp-caras" id="cpCaras"></div><div class="cp-guia v"></div><div class="cp-guia h" id="cpGuiaH"></div>
       <div id="cpCapas"></div>
-      <div class="cp-txt" id="cpTxt"><div class="cp-lineas"></div><span class="cp-tirador" id="cpTirador" title="Tirá para agrandar o achicar"></span></div></div>
-    <div class="cp-barra" role="toolbar" aria-label="Texto">
+      <div class="cp-txt" id="cpTxt"><div class="cp-lineas"></div><span class="cp-tirador" id="cpTirador" title="Tirá para agrandar o achicar"></span></div>
+      ${c.modelo_url ? `<div class="cp-marco" id="cpMarco"><span class="cp-esq a" title="Tirá para agrandar o achicar la foto"></span><span class="cp-esq b" title="Tirá para agrandar o achicar la foto"></span><span class="cp-esq c" title="Tirá para agrandar o achicar la foto"></span><span class="cp-esq d" title="Tirá para agrandar o achicar la foto"></span></div>` : ""}</div>
+    ${fotoModo ? `<div class="cp-barra" role="toolbar" aria-label="Foto">
+      <button type="button" data-cpfotozoom="0.9" title="Achicar la foto">${icn("image", "sm")}<small>−</small></button><button type="button" data-cpfotozoom="1.1" title="Agrandar la foto">${icn("image", "sm")}<small>+</small></button><span class="sep"></span>
+      <button type="button" data-cpfotocentrar>Centrar</button><button type="button" data-cpfotollenar title="Como al principio: la foto llena todo el cuadro">Llenar el cuadro</button><span class="sep"></span>
+      <button type="button" data-cpfoto class="on">${icn("check", "sm")}Listo</button></div>` : `<div class="cp-barra" role="toolbar" aria-label="Texto">
       <button type="button" id="cpAutoBtn" data-cpauto class="${dr.ubicacion_auto !== false ? "on" : ""}">${icn("sparkles", "sm")}${dr.ubicacion_auto !== false ? "Ubicado solo" : "Ubicar solo"}</button><span class="sep"></span>
       <button type="button" data-cptam="-0.003" title="Letra más chica">A<small>−</small></button><button type="button" data-cptam="0.003" title="Letra más grande">A<small>+</small></button><span class="sep"></span>
       <button type="button" data-cppos="0.12">Arriba</button><button type="button" data-cppos="0.45">Medio</button><button type="button" data-cppos="0.72">Abajo</button><button type="button" data-cpcentrar>Centrar</button><span class="sep"></span>
-      <button type="button" data-cpzonas class="${cpZonas ? "on" : ""}">${icn(cpZonas ? "eye" : "eye-off", "sm")}Zonas IG</button></div>
+      <button type="button" data-cpzonas class="${cpZonas ? "on" : ""}">${icn(cpZonas ? "eye" : "eye-off", "sm")}Zonas IG</button>${c.modelo_url ? `<span class="sep"></span><button type="button" data-cpfoto title="Mover, agrandar o achicar la foto de la modelo">${icn("image", "sm")}Mover foto</button>` : ""}</div>`}
     <div id="cpAvisoZona" class="fila" style="justify-content:center;min-height:0"></div></div>`;
   const audioExtra = dr.audio === "musica" ? `<div class="cp-audio">${c.audio_archivo_url ? `<div class="fila" style="gap:8px"><span class="dlg-ic" style="width:30px;height:30px">${icn("music", "sm")}</span><b style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.audio_nombre || "Música elegida")}</b></div><audio controls preload="none" src="${media(c.audio_archivo_url)}"></audio>
       <label class="cp-campo"><span>Que la música empiece en el segundo</span><input class="in" id="cpAudioDesde" type="number" min="0" step="0.5" value="${dr.audio_desde || 0}"></label>` : `<small class="muted">Elegí la música de tu Material o subí un audio.</small>`}
@@ -2688,9 +2760,9 @@ document.addEventListener("click", async e => {
   if (t.id === "cpElegirMod") return cpElegirModelo();
   if (t.id === "cpElegirAudio") return cpElegirAudio();
   if (t.id === "cpArmar") return cpArmar();
-  if (d.cpajustar !== undefined) { cpAjustar = !cpAjustar; return render(); }
+  if (d.cpajustar !== undefined) { cpAjustar = !cpAjustar; cpModoFoto = false; return render(); }
   if (d.cpver) return verVideo(`/media?p=${encodeURIComponent(d.cpver)}`, "Video armado");
-  if (d.cpsel) { cpLeerCampos(); if (cpSel !== d.cpsel) cpAjustar = false; cpSel = d.cpsel; render(); if (d.cpsubir !== undefined) window.scrollTo({ top: 0, behavior: "smooth" }); return; }
+  if (d.cpsel) { cpLeerCampos(); if (cpSel !== d.cpsel) { cpAjustar = false; cpModoFoto = false; } cpSel = d.cpsel; render(); if (d.cpsubir !== undefined) window.scrollTo({ top: 0, behavior: "smooth" }); return; }
   if (d.cpset) { cpLeerCampos(); cpSet({ [d.cpset]: d.cpval }); return render(); }
   if (d.cppreset) { cpLeerCampos(); const pr = CP_PRESETS[d.cppreset]; cpSet({ fuente: pr.fuente, estilo: pr.estilo, color: pr.color }); return render(); }
   if (d.cpauto !== undefined) { const c = cpCopia(); if (!c) return; const on = cpDr(c).ubicacion_auto === false; cpSet({ ubicacion_auto: on }); delete cpAutoFirma[c.id]; render(); if (on) cpAuto(true); return; }
@@ -2698,6 +2770,10 @@ document.addEventListener("click", async e => {
   if (d.cptam) { const c = cpCopia(); if (c) { cpManual(); cpSet({ texto_tam: Math.max(0.02, Math.min(0.09, cpDr(c).texto_tam + +d.cptam)) }); cpPintarPrev(); } return; }
   if (d.cpzonas !== undefined) { cpZonas = !cpZonas; const pv = $("#cpPrev"); if (pv) pv.classList.toggle("zonas", cpZonas); t.classList.toggle("on", cpZonas); t.innerHTML = icn(cpZonas ? "eye" : "eye-off", "sm") + "Zonas IG"; return; }
   if (d.cpcentrar !== undefined) { cpManual(); cpSet({ texto_x: 0.5 }); return cpPintarPrev(); }
+  if (d.cpfoto !== undefined) { cpLeerCampos(); cpModoFoto = !cpModoFoto; return render(); }
+  if (d.cpfotozoom) { const c = cpCopia(); if (c) { cpSet({ fondo_zoom: cpZoomFoto(cpFoto(cpDr(c)).z * +d.cpfotozoom) }); cpPintarPrev(); cpAuto(); } return; }
+  if (d.cpfotocentrar !== undefined) { cpSet({ fondo_x: 0.5, fondo_y: 0.5 }); cpPintarPrev(); cpAuto(); return; }
+  if (d.cpfotollenar !== undefined) { cpSet({ fondo_x: 0.5, fondo_y: 0.5, fondo_zoom: 1 }); cpPintarPrev(); cpAuto(); return; }
   if (d.cpbandeja) { try { await api("/api/copiar", { op: "a_bandeja", id: d.cpbandeja, archivo: d.cparch || "", cuenta: activa().id }); toast("Mandado a la Bandeja de @" + activa().usuario); refrescar(true); } catch (er) { fallo(er); } return; }
   if (d.cpborrarv) { if (!(await confirmar({ titulo: "¿Borrar este video del historial?", peligro: true, texto: "Se borra solo este video armado.", ok: "Borrar" }))) return; try { await api("/api/copiar", { op: "borrar_version", id: d.cpborrarv, archivo: d.cparch }); toast("Borrado"); cargarCopias(true); } catch (er) { fallo(er); } return; }
   if (d.cpborrar) { if (!(await confirmar({ titulo: "¿Borrar esta copia?", peligro: true, texto: "Se borran el ejemplo, la modelo y el video armado de esta copia.", ok: "Borrar" }))) return; try { await api("/api/copiar", { op: "borrar", id: d.cpborrar }); delete cpDraft[d.cpborrar]; cpSel = ""; toast("Borrada"); cargarCopias(true); } catch (er) { fallo(er); } return; }
