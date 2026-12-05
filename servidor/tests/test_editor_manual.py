@@ -319,3 +319,128 @@ def test_fichas_guardan_la_cuenta_y_nunca_none(monkeypatch):
     fs = {x["link"]: x for x in fabrica.links()}
     assert fs["https://www.instagram.com/reel/CON/"]["usuario"] == "cuenta.memes"
     assert "usuario" not in fs["https://www.instagram.com/reel/SIN/"]
+
+
+# --- 8. la foto de la modelo: moverla, agrandarla y achicarla (pedido del 2026-12-04) ------------------------------------
+def _foto_marcada(ancho=720, alto=1280, borde=24) -> bytes:
+    """Foto naranja con borde negro y un cuadrado verde de 80 px justo en el centro."""
+    im = Image.new("RGB", (ancho, alto), (0, 0, 0))
+    ImageDraw.Draw(im).rectangle((borde, borde, ancho - borde - 1, alto - borde - 1), fill=(200, 120, 60))
+    cx, cy = ancho // 2, alto // 2
+    ImageDraw.Draw(im).rectangle((cx - 40, cy - 40, cx + 39, cy + 39), fill=(0, 220, 0))
+    b = io.BytesIO()
+    im.save(b, "PNG")
+    return b.getvalue()
+
+
+def _video_marcado(tmp_path, ancho, alto, segundos) -> bytes:
+    p = tmp_path / f"mod{ancho}x{alto}-{segundos}.mp4"
+    subprocess.run([medios.ffmpeg(), "-y", "-v", "error", "-f", "lavfi", "-i",
+                    f"color=c=0xC8783C:size={ancho}x{alto}:rate=30:duration={segundos}",
+                    "-vf", f"drawbox=x={ancho // 2 - 40}:y={alto // 2 - 40}:w=80:h=80:color=0x00DC00:t=fill",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(p)], check=True)
+    return p.read_bytes()
+
+
+def _verde(m: np.ndarray):
+    return _caja((m[:, :, 1] > 150) & (m[:, :, 0] < 110) & (m[:, :, 2] < 110))
+
+
+def _limpio(cid, **campos):
+    """Arma sin texto ni capturas: en el cuadro queda solo la foto (o el video) de la modelo."""
+    return _armar(cid, texto="", pegar=[], ubicacion_auto=False, **campos)
+
+
+def test_foto_campos_validados():
+    from hookline.servicios import fabrica
+    out = fabrica._limpiar_campos({"fondo_x": "0,3", "fondo_y": 99, "fondo_zoom": "nada"}, 5.0)
+    assert out == {"fondo_x": 0.3, "fondo_y": 2.0, "fondo_zoom": 1.0}
+    assert fabrica._limpiar_campos({"fondo_zoom": 0.01}, 5.0)["fondo_zoom"] == fabrica.FONDO_ZOOM[0]
+    assert fabrica._limpiar_campos({"fondo_zoom": 50}, 5.0)["fondo_zoom"] == fabrica.FONDO_ZOOM[1]
+    assert "fondo_x" not in fabrica._limpiar_campos({"texto": "hola"}, 5.0)
+
+
+def test_foto_sin_mover_se_arma_igual_que_antes():
+    from hookline.servicios import fabrica
+    como_siempre = "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280"
+    assert fabrica._encuadre(720, 1280, {}) == como_siempre
+    assert fabrica._encuadre(720, 1280, {"fondo_x": 0.5, "fondo_y": 0.5, "fondo_zoom": 1.0}) == como_siempre
+    assert fabrica._mover_caras([[0.4, 0.2, 0.6, 0.4]], {}) == [[0.4, 0.2, 0.6, 0.4]]
+    im = Image.new("L", (300, 400), 90)
+    assert fabrica._encuadrar_pil(im, 720, 1280, {}).size == (720, 1280)
+
+
+def test_foto_movida_las_caras_van_con_ella():
+    from hookline.servicios import fabrica
+    c = {"fondo_x": 0.3, "fondo_y": 0.6, "fondo_zoom": 2.0}
+    assert fabrica._mover_caras([[0.4, 0.2, 0.6, 0.4]], c) == [[0.1, 0.0, 0.5, 0.4]]
+    assert fabrica._mover_caras([[0.0, 0.0, 0.1, 0.1]], {"fondo_x": -0.5}) == []      # quedó fuera del cuadro
+
+
+@con_ffmpeg
+def test_foto_sin_mover_llena_el_cuadro_como_siempre(copia):
+    from hookline.servicios import fabrica
+    fabrica.subir_modelo(copia, "marcada.png", _foto_marcada(), auto=False)
+    _limpio(copia)
+    x0, y0, x1, y1 = _verde(_cuadro(copia))
+    assert abs((x0 + x1) / 2 - 0.5) < 0.01 and abs((y0 + y1) / 2 - 0.5) < 0.01
+    assert abs((x1 - x0) - 80 / 720) < 0.01
+
+
+@con_ffmpeg
+def test_foto_movida_y_agrandada_sale_donde_la_dejaron(copia):
+    from hookline.servicios import fabrica
+    fabrica.subir_modelo(copia, "marcada.png", _foto_marcada(), auto=False)
+    c = _limpio(copia, fondo_x=0.3, fondo_y=0.35, fondo_zoom=2)
+    assert (c["fondo_x"], c["fondo_y"], c["fondo_zoom"]) == (0.3, 0.35, 2.0)
+    x0, y0, x1, y1 = _verde(_cuadro(copia))
+    assert abs((x0 + x1) / 2 - 0.3) < 0.01 and abs((y0 + y1) / 2 - 0.35) < 0.01
+    assert abs((x1 - x0) - 2 * 80 / 720) < 0.012
+
+
+@con_ffmpeg
+def test_foto_achicada_lo_que_sobra_es_la_misma_foto_borrosa(copia):
+    from hookline.servicios import fabrica
+    fabrica.subir_modelo(copia, "marcada.png", _foto_marcada(), auto=False)
+    _limpio(copia, fondo_zoom=0.5)
+    m = _cuadro(copia)
+    x0, y0, x1, y1 = _verde(m)
+    assert abs((x1 - x0) - 0.5 * 80 / 720) < 0.01 and abs((x0 + x1) / 2 - 0.5) < 0.01
+    H, W = m.shape[:2]
+    borde = m[H // 2, int(W * 0.25) + 5]          # el borde negro de la foto achicada, nítido
+    assert borde.max() < 70, borde
+    afuera = m[H // 2, int(W * 0.25) - 40]        # afuera no queda negro: es la misma foto, borrosa (naranja)
+    assert afuera[0] > 120 and afuera[0] > afuera[2] + 50, afuera
+
+
+@con_ffmpeg
+@pytest.mark.parametrize("ancho,alto,segundos", [(720, 1280, 1.0), (720, 1280, 3.0), (1280, 720, 1.0)])
+def test_video_de_la_modelo_movido(copia, tmp_path, ancho, alto, segundos):
+    """Video corto (va en ida y vuelta), video largo y video acostado: el cuadrado del centro queda donde lo dejaron."""
+    from hookline.servicios import fabrica
+    fabrica.subir_modelo(copia, "mod.mp4", _video_marcado(tmp_path, ancho, alto, segundos), auto=False)
+    z = 0.6
+    _limpio(copia, fondo_x=0.4, fondo_y=0.45, fondo_zoom=z)
+    x0, y0, x1, y1 = _verde(_cuadro(copia))
+    assert abs((x0 + x1) / 2 - 0.4) < 0.012 and abs((y0 + y1) / 2 - 0.45) < 0.012
+    r = max(720 / ancho, 1280 / alto) * z           # lo que llena el cuadro, por el zoom
+    assert abs((x1 - x0) - 80 * r / 720) < 0.012
+
+
+@con_ffmpeg
+def test_otra_foto_arranca_llenando_el_cuadro(copia):
+    from hookline.servicios import fabrica
+    fabrica.subir_modelo(copia, "marcada.png", _foto_marcada(), auto=False)
+    _limpio(copia, fondo_x=0.2, fondo_zoom=0.5)
+    u = fabrica.ubicar(copia, {"texto": "hola", "fondo_x": 0.3, "fondo_zoom": 2})
+    assert "caras_base" in u and "caras" in u
+    fabrica.subir_modelo(copia, "otra.png", _foto_marcada(), auto=False)
+    c = fabrica._datos(copia)
+    assert (c["fondo_x"], c["fondo_y"], c["fondo_zoom"]) == (0.5, 0.5, 1.0)
+
+
+def test_panel_mover_foto():
+    html = PANEL.read_text(encoding="utf-8")
+    assert '"fondo_x", "fondo_y", "fondo_zoom"' in html            # viajan al armar
+    assert "data-cpfoto" in html and "cp-esq" in html and "function cpPintarFoto" in html
+    assert "fondo_x: f.x, fondo_y: f.y, fondo_zoom: f.z" in html   # y al ubicar el texto

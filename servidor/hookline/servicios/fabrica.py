@@ -52,6 +52,8 @@ MAX_STICKERS = 8
 STICKER_LADO = 512        # se guardan a 512 px como mucho (un emoji no necesita más)
 IG_ARRIBA, IG_ABAJO = 0.11, 0.81     # lo que tapa Instagram en un reel: usuario arriba, texto y botones abajo
 ESCALA_TEXTO = 1.2                   # la letra un 20 % más grande que la del ejemplo
+FONDO_ZOOM = (0.3, 4.0)              # la foto de la modelo (Ajustar a mano): del 30 % hasta 4 veces lo que llena el cuadro
+FONDO_DESENFOQUE = 0.03              # si no llena el cuadro, lo que sobra es la misma foto borrosa (sigma: 3 % del ancho)
 NOTA_MIN, REINTENTOS = 3, 2          # juez: nota 1-5; menos de 3 se rehace (hasta 2 veces)
 REPONER = 3          # «Hacer N»: un ejemplo que no sirve (descartado o que no baja) se reemplaza solo, hasta 3 veces
                      # seguidas por lugar: así el lote no se frena, pero tampoco se gasta el banco entero de golpe
@@ -190,6 +192,10 @@ def normalizar(c: dict) -> dict:
     if c.get("texto_y") is None:
         c["texto_y"] = VIEJAS_POS.get(c.get("texto_pos"), 0.17)
     c.setdefault("texto_x", 0.5)
+    # la foto de la modelo: dónde queda su centro (en proporción del cuadro) y su tamaño (1 = llena el cuadro, como siempre)
+    c.setdefault("fondo_x", 0.5)
+    c.setdefault("fondo_y", 0.5)
+    c.setdefault("fondo_zoom", 1.0)
     # estilo y color: los que eligieron (borde, sombra, caja...); por defecto letra blanca sin nada, como Instagram.
     # La fuente: la elegida (a mano o por Claude) si sigue existiendo; si no, la predeterminada de la sección Fuentes
     if not isinstance(c.get("estilo"), str) or c["estilo"] not in ESTILOS:
@@ -270,7 +276,8 @@ def listar() -> list[dict]:
 
 def opciones() -> dict:
     return {"fuentes": fuentes.disponibles(), "colores": COLORES, "ancho_max": ANCHO_MAX, "interlinea": INTERLINEA,
-            "caja_pad": CAJA_PAD, "escala_texto": ESCALA_TEXTO, "estilos": list(ESTILOS), "stickers": stickers()}
+            "caja_pad": CAJA_PAD, "escala_texto": ESCALA_TEXTO, "estilos": list(ESTILOS), "stickers": stickers(),
+            "fondo_zoom": list(FONDO_ZOOM), "fondo_desenfoque": FONDO_DESENFOQUE}
 
 
 # --- stickers (emojis de iPhone, logos...): imágenes PNG que se pegan sobre la parte de la modelo -----------------------------
@@ -1096,6 +1103,9 @@ def _limpiar_campos(l: dict, dur) -> dict:
     for k, lo, hi in (("texto_y", 0.0, 0.97), ("texto_x", 0.05, 0.95)):
         if l.get(k) not in (None, ""):
             out[k] = round(_num(l[k], 0.5, lo, hi), 4)
+    for k, defecto, lo, hi in (("fondo_x", 0.5, -1.0, 2.0), ("fondo_y", 0.5, -1.0, 2.0), ("fondo_zoom", 1.0, *FONDO_ZOOM)):
+        if l.get(k) not in (None, ""):
+            out[k] = round(_num(l[k], defecto, lo, hi), 4)
     if isinstance(l.get("ubicacion_auto"), bool):
         out["ubicacion_auto"] = l["ubicacion_auto"]
     if txt(l.get("audio")) in AUDIOS:
@@ -1217,7 +1227,8 @@ def subir_modelo(cid: str, nombre: str, datos: bytes, auto: bool = True) -> str:
         viejo.unlink(missing_ok=True)
     p = d / f"modelo-{int(time.time() * 1000)}{Path(nombre).suffix.lower()}"
     p.write_bytes(datos)
-    _datos(cid, modelo=p.name, modelo_origen=Path(nombre).name)
+    # otra foto: arranca llenando el cuadro (lo movido o achicado era para la anterior)
+    _datos(cid, modelo=p.name, modelo_origen=Path(nombre).name, fondo_x=0.5, fondo_y=0.5, fondo_zoom=1.0)
     if auto:
         _auto(cid)
     return p.name
@@ -1320,7 +1331,8 @@ def ubicar(cid: str, campos: dict | None = None) -> dict:
     if not c.get("modelo"):
         return {"caras": []}
     c = {**c, **_limpiar_campos(campos or {}, c.get("duracion"))}
-    caras = _caras(cid, c)
+    base = _caras(cid, c)              # como sale la foto siempre (llenando el cuadro)
+    caras = _mover_caras(base, c)      # y donde quedan si la movieron o le cambiaron el tamaño
     w, h = int(c.get("ancho") or 720), int(c.get("alto") or 1280)
     fuente_p = fuentes.ruta_obligatoria(c["fuente"])
     from PIL import ImageFont
@@ -1348,8 +1360,9 @@ def ubicar(cid: str, campos: dict | None = None) -> dict:
             break
         tam = max(0.026, tam * 0.9)
     if not mejor:
-        return {"caras": caras}
-    return {"texto_y": mejor[1], "texto_x": 0.5, "texto_tam": mejor[2], "tapa_cara": bool(mejor[3] > 0), "caras": caras}
+        return {"caras": caras, "caras_base": base}
+    return {"texto_y": mejor[1], "texto_x": 0.5, "texto_tam": mejor[2], "tapa_cara": bool(mejor[3] > 0), "caras": caras,
+            "caras_base": base}
 
 
 # --- 3) armar --------------------------------------------------------------------------------------------------------------------------
@@ -1408,6 +1421,69 @@ def _afinar(ejemplo: Path, b: dict, w: int, h: int, dur: float, tmp: Path) -> di
         return b
 
 
+# --- la foto de la modelo movida, agrandada o achicada (Ajustar a mano) --------------------------------------------------------------
+def _fondo_movido(c: dict) -> tuple[float, float, float] | None:
+    """(x, y, zoom) de la foto de la modelo si la movieron o le cambiaron el tamaño; None si está como siempre (llena el
+    cuadro, centrada): en ese caso todo se arma exactamente igual que antes."""
+    x, y = _num(c.get("fondo_x"), 0.5, -1.0, 2.0), _num(c.get("fondo_y"), 0.5, -1.0, 2.0)
+    z = _num(c.get("fondo_zoom"), 1.0, *FONDO_ZOOM)
+    if abs(x - 0.5) < 0.0005 and abs(y - 0.5) < 0.0005 and abs(z - 1) < 0.0005:
+        return None
+    return x, y, z
+
+
+def _sigma_relleno(w: int) -> float:
+    return max(4.0, round(w * FONDO_DESENFOQUE, 1))
+
+
+def _encuadre(w: int, h: int, c: dict) -> str:
+    """Los filtros de ffmpeg que llevan la foto (o el video) de la modelo al cuadro de w×h. Como siempre: llena el cuadro y
+    se recorta lo que sobra, centrado. Movida o con otro tamaño: va donde la dejaron y del tamaño que la dejaron (x, y: su
+    centro; zoom 1 = llena el cuadro), y lo que queda sin cubrir se rellena con la misma foto llenando el cuadro, borrosa."""
+    mov = _fondo_movido(c)
+    if not mov:
+        return f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"
+    x, y, z = mov
+    return (f"setsar=1,split[fo_a][fo_b];"
+            f"[fo_a]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},gblur=sigma={_sigma_relleno(w)}[fo_bg];"
+            f"[fo_b]scale={max(2, round(w * z))}:{max(2, round(h * z))}:force_original_aspect_ratio=increase:"
+            f"force_divisible_by=2[fo_fg];"
+            f"[fo_bg][fo_fg]overlay=x='{x:.4f}*W-w/2':y='{y:.4f}*H-h/2'")
+
+
+def _encuadrar_pil(im, w: int, h: int, c: dict):
+    """Lo mismo que _encuadre, con PIL (para mirar qué queda detrás del texto)."""
+    r = max(w / im.width, h / im.height)
+    lleno = im.resize((int(im.width * r) + 1, int(im.height * r) + 1))
+    x0, y0 = (lleno.width - w) // 2, (lleno.height - h) // 2
+    lleno = lleno.crop((x0, y0, x0 + w, y0 + h))
+    mov = _fondo_movido(c)
+    if not mov:
+        return lleno
+    from PIL import ImageFilter
+    x, y, z = mov
+    cuadro = lleno.filter(ImageFilter.GaussianBlur(_sigma_relleno(w)))
+    foto = im.resize((max(1, round(im.width * r * z)), max(1, round(im.height * r * z))))
+    cuadro.paste(foto, (round(x * w - foto.width / 2), round(y * h - foto.height / 2)))
+    return cuadro
+
+
+def _mover_caras(caras: list, c: dict) -> list:
+    """Las caras se buscan en la foto como sale siempre (llenando el cuadro). Si la movieron o le cambiaron el tamaño, las
+    cajas van con ella (las que quedan fuera del cuadro no cuentan)."""
+    mov = _fondo_movido(c)
+    if not mov:
+        return caras
+    x, y, z = mov
+    out = []
+    for b in caras:
+        n = [min(1.0, max(0.0, x + (b[0] - 0.5) * z)), min(1.0, max(0.0, y + (b[1] - 0.5) * z)),
+             min(1.0, max(0.0, x + (b[2] - 0.5) * z)), min(1.0, max(0.0, y + (b[3] - 0.5) * z))]
+        if n[2] - n[0] > 0.005 and n[3] - n[1] > 0.005:
+            out.append([round(v, 4) for v in n])
+    return out
+
+
 def _fondo_claro(cid: str, modelo: Path, c: dict, w: int, h: int, corte: float) -> bool:
     """¿El fondo justo detrás del texto es claro? (blanco sobre blanco no se lee)."""
     try:
@@ -1419,10 +1495,7 @@ def _fondo_claro(cid: str, modelo: Path, c: dict, w: int, h: int, corte: float) 
             if not medios.cuadro(modelo, max(0.0, corte / 2), tmp, w):
                 return False
             im = Image.open(tmp).convert("L")
-        r = max(w / im.width, h / im.height)
-        im = im.resize((int(im.width * r) + 1, int(im.height * r) + 1))
-        x0, y0 = (im.width - w) // 2, (im.height - h) // 2
-        im = im.crop((x0, y0, x0 + w, y0 + h))
+        im = _encuadrar_pil(im, w, h, c)
         tam = h * float(c["texto_tam"]) * ESCALA_TEXTO
         n = max(1, len(str(c.get("texto") or "").split("\n")) + len(str(c.get("texto") or "")) // 28)
         y = int(h * float(c["texto_y"]))
@@ -1531,20 +1604,23 @@ def _render_ya(datos: dict) -> None:
         if info_mod and info_mod[2] < corte - 0.1:
             # el video de la modelo es más corto que su parte: ida y vuelta en loop, nunca congelado
             pp = d / "_idayvuelta.mp4"
+            # si la movieron o le cambiaron el tamaño, el video va entero (sin recortar, cabe en w×h): el encuadre va después
+            ajuste = (f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}" if not _fondo_movido(c) else
+                      f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2")
             r = subprocess.run([medios.ffmpeg(), "-y", "-v", "error", "-i", str(modelo), "-filter_complex",
-                                f"[0:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps=30,setsar=1,"
+                                f"[0:v]{ajuste},fps=30,setsar=1,"
                                 "split[a][b];[b]reverse[r];[a][r]concat=n=2:v=1:a=0[v]", "-map", "[v]", "-an",
                                 "-c:v", "libx264", "-crf", "18", "-preset", "fast", "-pix_fmt", "yuv420p", str(pp)],
                                capture_output=True, text=True, errors="ignore", timeout=300)
             if not r.returncode and pp.is_file():
                 entradas = ["-i", str(ejemplo), "-stream_loop", "-1", "-i", str(pp)]
                 audio_mod = False
-        if es_foto:   # la foto queda fija, sin zoom ni efectos
-            base = (f"[1:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,"
+        if es_foto:   # la foto queda fija, sin zoom ni efectos (salvo que la hayan movido o agrandado a mano)
+            base = (f"[1:v]{_encuadre(w, h, c)},setsar=1,"
                     f"loop=loop=-1:size=1:start=0,setpts=N/30/TB,fps=30,trim=0:{corte:.2f},setpts=PTS-STARTPTS")
         else:
-            base = (f"[1:v]trim=0:{corte:.2f},setpts=PTS-STARTPTS,scale={w}:{h}:force_original_aspect_ratio=increase,"
-                    f"crop={w}:{h},fps=30,setsar=1,tpad=stop_mode=clone:stop_duration={corte:.2f},trim=0:{corte:.2f}")
+            base = (f"[1:v]trim=0:{corte:.2f},setpts=PTS-STARTPTS,{_encuadre(w, h, c)},"
+                    f"fps=30,setsar=1,tpad=stop_mode=clone:stop_duration={corte:.2f},trim=0:{corte:.2f}")
         # capturas reales del ejemplo: se recortan y se pegan fijas, desde el primer cuadro
         pegar = [_afinar(ejemplo, b, w, h, dur, d / "_afinar") for b in (c.get("pegar") or []) if isinstance(b, dict)]
         shutil.rmtree(d / "_afinar", ignore_errors=True)
